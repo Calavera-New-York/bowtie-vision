@@ -13,7 +13,7 @@ import (
 )
 
 // The grader: a small convolutional network over the pose-normalised stone,
-// trained on stones graded by two independent expert passes (train/train.py).
+// trained on stones graded by two independent LLM grading passes (train/train.py).
 // It answers two things: how severe the bow-tie is on a 0..3 scale, and
 // whether the photo can be graded at all. Inference is plain Go: four
 // 3x3 convolutions and two dense layers, a few milliseconds per stone.

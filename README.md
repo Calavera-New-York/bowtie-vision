@@ -54,11 +54,14 @@ naturals, so these shares are not the catalogue's.
 
 ## How accurate it is
 
-There is no objective bow-tie grade; the yardstick is a panel of expert
-graders. For each of 3,382 stones with four or more grades, each grader in turn
-is compared with the consensus of the others, and the model is compared with
+There is no objective bow-tie grade; the yardstick is a panel of LLM grading
+passes (see "The training data"), not human gemologists. For each of 3,382
+stones with four or more grades, each grader in turn is compared with the consensus of the others, and the model is compared with
 the same consensus. Model figures are on stones it was not trained on (5-fold
-cross-validation). `train/benchmark.py` reproduces this.
+cross-validation). `train/benchmark.py` computes this comparison, rounding the
+model's value to the nearest grade (see "Evaluating" below). The grader row
+follows from the committed labels; the model row also needs held-out
+predictions, which are not in the repository.
 
 | Against the panel | same grade | within one grade |
 |---|---|---|
@@ -86,6 +89,38 @@ pass), more stones (a learning curve still rises slowly: 69.7% at an eighth of
 the data, 72.8% at all of it, on the first 4,115 stones), and tuned cut-offs
 (severe found 67% of the time, up from 44%). What did not: a network four
 times wider, and the attribute outputs (kept because they are useful to read).
+
+### Evaluating
+
+The model outputs a value on 0-3, and two policies turn it into a grade:
+
+- **nearest (baseline)**: cuts at 0.5, 1.5 and 2.5, the benchmark's default.
+- **production**: cuts at 0.5, 1.4 and 2.3, what the binary reports for the
+  network. A value on a cut takes the higher grade.
+
+Both need held-out predictions (`cv.json`, written by `train/train.py --dump`,
+see "Retraining"), which are not in the repository.
+
+```sh
+# the baseline table
+python train/benchmark.py --labels data/labels.json --pred cv.json --stones data/stones.jsonl
+# the same, then both policies with confusion matrices, per-class precision,
+# recall and F1, macro F1 and severe false positives and negatives
+python train/benchmark.py --labels data/labels.json --pred cv.json --stones data/stones.jsonl --detailed
+```
+
+`--detailed` reports two units. *Leave-one-grader-out* counts one comparison per
+grade, against the other LLM graders' consensus, on stones with four or more
+grades: use it to set the model beside one more grading pass. *Stone-level* counts each
+stone once, against all its graders, with four or more grades and with two or
+more: use it for per-class performance. In both, the consensus is the rounded
+mean grade under either policy. Macro F1 is the unweighted mean F1 over the
+grades the reference contains, so compare it only between cohorts that contain
+the same grades.
+
+`score.go` records that the production cuts were chosen on held-out stones, so
+scores on this label set are not an independent test of them. The benchmark
+grades one still per stone, whether or not the model calls it gradable.
 
 ## Coverage and speed
 
@@ -165,7 +200,10 @@ go build -o bin/bowtie ./cmd/bowtie            # the new grader is compiled in
 
 `go test ./...` checks that the grader is deterministic and gives the same
 answer for a photo turned upside down, and that the 360 frame handling is
-right. Go and PyTorch outputs match to five decimal places.
+right. `python3 -m unittest discover -s train` checks the evaluation code, and
+both suites check the production cuts against one fixture
+(`internal/bowtie/testdata/grade_cuts.json`). Go and PyTorch outputs match to
+five decimal places.
 
 ## Layout
 
