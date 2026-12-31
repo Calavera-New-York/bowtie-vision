@@ -32,3 +32,19 @@ func TestSpinNeighbours(t *testing.T) {
 		t.Fatal("an ordinary still has no neighbours")
 	}
 }
+
+func TestSpinTurned(t *testing.T) {
+	got := SpinTurned("https://h/tok/250.jpg")
+	want := []string{"https://h/tok/230.jpg", "https://h/tok/240.jpg", "https://h/tok/4.jpg", "https://h/tok/14.jpg"}
+	if len(got) != len(want) {
+		t.Fatalf("turned = %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("turned = %v", got)
+		}
+	}
+	if SpinTurned("https://h/photo-uuid.jpg") != nil {
+		t.Fatal("an ordinary still has no turned frames")
+	}
+}

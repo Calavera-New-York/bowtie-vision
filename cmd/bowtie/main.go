@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"image/png"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/Calavera-New-York/bowtie-vision/internal/bowtie"
 )
@@ -33,6 +36,8 @@ func main() {
 		err = cmdCanon(os.Args[2:])
 	case "sheets":
 		err = cmdSheets(os.Args[2:])
+	case "strips":
+		err = cmdStrips(os.Args[2:])
 	default:
 		usage()
 	}
@@ -44,8 +49,8 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
-  bowtie score  [-ratio 1.5] [-model m.json] [-sheet out.png] photo.jpg...
-        score local photos; -sheet writes a contact sheet to eyeball
+  bowtie score  [-ratio 1.5] [-heatmap dir] [-turned a.jpg,b.jpg,...] [-sheet out.png] photo.jpg...
+        score local photos; -heatmap shows where the grade came from, -turned adds the 360 verdict
   bowtie run    [-model m.json] [-spin auto|always|never] [-max N] [-dry-run]
         score every pending stone in the catalogue database (DATABASE_URL) into bowtie_scores
   bowtie export -out stones.csv [-labelled] [-max N]
@@ -56,6 +61,8 @@ func usage() {
         grade one stone from its 360 alone (viewer link or any frame URL), frame by frame
   bowtie sheets -list stones.tsv -dir sheets [-seed 1]
         numbered grading sheets (12 upright stones a page) plus a manifest of ids
+  bowtie strips -list frames.tsv -dir strips [-seed 1]
+        sheets of 360 frame strips (7 stones a page, one row each) for grading persistence and ranking
   bowtie eval   -csv stones.csv [-labels gold.csv] [-model m.json]
         agreement between scores and labels`)
 	os.Exit(2)
@@ -68,9 +75,29 @@ func cmdScore(args []string) error {
 	sheet := fs.String("sheet", "", "write a contact sheet PNG, sorted by score")
 	keep := fs.Bool("keep-order", false, "contact sheet in the order given instead of by score")
 	netPath := fs.String("net", "", "grader network to use instead of the built-in one; \"none\" for the hand-built measure")
+	heatDir := fs.String("heatmap", "", "directory to write one PNG per photo showing where on the stone the grade came from")
+	turnedList := fs.String("turned", "", "comma-separated 360 frames either side of the (single) photo; adds the spin verdict")
 	fs.Parse(args)
 	if err := chooseNet(*netPath); err != nil {
 		return err
+	}
+	var turned [][]byte
+	if *turnedList != "" {
+		if fs.NArg() != 1 {
+			return fmt.Errorf("-turned goes with exactly one photo")
+		}
+		for _, p := range strings.Split(*turnedList, ",") {
+			b, err := os.ReadFile(strings.TrimSpace(p))
+			if err != nil {
+				return err
+			}
+			turned = append(turned, b)
+		}
+	}
+	if *heatDir != "" {
+		if err := os.MkdirAll(*heatDir, 0o755); err != nil {
+			return err
+		}
 	}
 	var m *bowtie.Model
 	if *modelPath != "" {
@@ -100,6 +127,16 @@ func cmdScore(args []string) error {
 		} else {
 			r.Result = bowtie.Combine([]bowtie.View{v}, bowtie.Meta{Ratio: *ratio}, m)
 			r.Features["aspect"], r.Features["solidity"] = v.Aspect, v.Solidity
+			if turned != nil {
+				if sp, ok := bowtie.GradeSpin(b, turned); ok {
+					r.Spin = &sp
+				}
+			}
+			if *heatDir != "" {
+				if err := writeHeat(b, filepath.Join(*heatDir, strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))+".png")); err != nil {
+					r.Error = "heatmap: " + err.Error()
+				}
+			}
 		}
 		rows = append(rows, r)
 	}
@@ -120,4 +157,18 @@ func cmdScore(args []string) error {
 		enc.Encode(r)
 	}
 	return nil
+}
+
+// writeHeat saves the heat-map overlay for one photo.
+func writeHeat(photo []byte, path string) error {
+	_, img, err := bowtie.HeatOverlay(photo, 3)
+	if err != nil {
+		return err
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return png.Encode(f, img)
 }

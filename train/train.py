@@ -31,6 +31,7 @@ def load(args):
         for l in open(args.rows):
             r = json.loads(l); rows[r["id"]] = r
     X, Y, G, ids, per, A = [], [], [], [], [], []
+    global CROPS, IDX; CROPS, IDX = crops, []
     for i, m in enumerate(idx):
         lab = labels.get(m["id"])
         if not lab: continue
@@ -38,7 +39,7 @@ def load(args):
         nums = [int(v.split(":")[0]) for v in vals if v != "X"]
         gradable = len(nums) / len(vals)
         if 0 < gradable < 1 and len(vals) == 2: continue      # graders split on gradable: ambiguous, skip
-        X.append(prep(raw[i]) if INPUT == "canon" else prep_crop(crops[i])); ids.append(m["id"])
+        X.append(prep(raw[i]) if INPUT == "canon" else prep_crop(crops[i])); ids.append(m["id"]); IDX.append(i)
         Y.append(float(np.mean(nums)) if nums else 0.0); G.append(1.0 if nums else 0.0)
         per.append(nums)
         # span / darkness / thickness from the passes that recorded them ("G:S:D:T"); NaN when none did
@@ -56,9 +57,30 @@ def prep(a):
     x = np.clip(L / typ, 0, 2) * M + (1 - M)
     return np.stack([x, M])
 
+NORM = ""                 # "p90": divide each crop by its own highlight level (exposure-invariant)
+
 def prep_crop(a):
     """colour crop as 3 planes, roughly zero-centred."""
-    return (np.asarray(a, np.float32).transpose(2, 0, 1) / 255.0 - 0.5) / 0.25
+    a = np.asarray(a)
+    if NORM == "p90":
+        # Highlight level: 90th percentile of integer luminance over the middle of the crop, where the stone is.
+        mid = a[CH // 5:CH * 4 // 5, CW // 4:CW * 3 // 4].astype(np.int32)
+        lum = np.sort((mid.sum(2) // 3).ravel())
+        top = max(int(lum[int(math.ceil(0.9 * lum.size)) - 1]), 1)
+        x = np.minimum(a.astype(np.float32) / top, 1.5)
+        return (x.transpose(2, 0, 1) - 0.5) / 0.25
+    return (a.astype(np.float32).transpose(2, 0, 1) / 255.0 - 0.5) / 0.25
+
+def stress(a, kind):
+    """the same crop as a differently set-up camera might have recorded it"""
+    v = np.asarray(a, np.float32) / 255.0
+    if kind == "dim": v = v * 0.75
+    elif kind == "bright": v = v * 1.25
+    elif kind == "gamma_lo": v = v ** 0.75
+    elif kind == "gamma_hi": v = v ** 1.33
+    elif kind == "warm": v = v * np.array([1.08, 1.0, 0.9], np.float32)
+    return np.clip(v * 255.0 + 0.5, 0, 255).astype(np.uint8)
+STRESS = ("dim", "bright", "gamma_lo", "gamma_hi", "warm")
 
 class Net(nn.Module):
     def __init__(s, ch=(16, 32, 64, 96)):
@@ -79,8 +101,17 @@ def augment(x):
         if random.random() < 0.5: x = x.flip(3)
         if random.random() < 0.5: x = x.flip(2)
         b = x.shape[0]
-        gain = 1 + 0.12 * (torch.rand(b, 1, 1, 1, device=x.device) * 2 - 1)
-        x = x * gain + 0.15 * (torch.rand(b, 1, 1, 1, device=x.device) * 2 - 1)
+        if NORM:
+            # exposure is already normalised away; vary tone curve, black level and white balance instead
+            v = (x * 0.25 + 0.5).clamp(min=0)
+            v = v ** torch.exp(0.3 * (torch.rand(b, 1, 1, 1, device=x.device) * 2 - 1))
+            v = v * (1 + 0.08 * (torch.rand(b, 3, 1, 1, device=x.device) * 2 - 1))
+            if NORM == "aug":   # no normalisation at inference: learn to ignore exposure instead
+                v = v * (1 + 0.3 * (torch.rand(b, 1, 1, 1, device=x.device) * 2 - 1))
+            x = (v + 0.04 * (torch.rand(b, 1, 1, 1, device=x.device) * 2 - 1) - 0.5) / 0.25
+        else:
+            gain = 1 + 0.12 * (torch.rand(b, 1, 1, 1, device=x.device) * 2 - 1)
+            x = x * gain + 0.15 * (torch.rand(b, 1, 1, 1, device=x.device) * 2 - 1)
         return torch.roll(x, (random.randint(-4, 4), random.randint(-3, 3)), (2, 3))
     if random.random() < 0.5: x = x.flip(3)
     if random.random() < 0.5: x = x.flip(2)
@@ -165,14 +196,17 @@ def main():
     ap.add_argument("--aux", type=float, default=0.0, help="weight for also learning span, darkness and thickness")
     ap.add_argument("--frac", type=float, default=1.0, help="train on this fraction of each fold's training stones (learning curve)")
     ap.add_argument("--widths", default="16,32,64,96", help="channels per convolution stage")
+    ap.add_argument("--norm", default="", choices=["", "p90", "aug"], help="p90: divide each crop by its own highlight level")
+    ap.add_argument("--stress", action="store_true", help="also score held-out stones under simulated camera changes")
     args = ap.parse_args()
-    global WIDTHS, INPUT, AUX_W; AUX_W = args.aux; WIDTHS = tuple(int(x) for x in args.widths.split(',')); INPUT = args.input
+    global WIDTHS, INPUT, AUX_W, NORM; NORM = args.norm; AUX_W = args.aux; WIDTHS = tuple(int(x) for x in args.widths.split(',')); INPUT = args.input
     dev = "mps" if torch.backends.mps.is_available() else "cpu"
     X, Y, G, ids, per = load(args)
     n = len(ids)
     print(f"{n} stones, {int(G.sum())} gradable; grade mean {Y[G>0].mean():.2f}; device {dev}")
     order = np.random.RandomState(0).permutation(n)
     pv, pg = np.zeros(n, np.float32), np.zeros(n, np.float32)
+    sv = {}
     if args.folds > 1:
         for k in range(args.folds):
             te = order[k::args.folds]; tr = np.setdiff1d(order, te)
@@ -182,6 +216,10 @@ def main():
                 net = fit(X, Y, G, tr, dev, args.epochs, seed=100 * k + e)
                 v, g = predict(net, X[te], dev); a = a + v / args.ensemble; b = b + g / args.ensemble
             pv[te], pg[te] = a, b
+            if args.stress:
+                for kind in STRESS:
+                    Xs = np.stack([prep_crop(stress(CROPS[IDX[i]], kind)) for i in te])
+                    sv.setdefault(kind, np.zeros(n, np.float32))[te] = predict(net, Xs, dev)[0]
             print(f"fold {k+1}/{args.folds} done", flush=True)
         gr = G > 0
         cm = report("held-out (cross-validated)", to_grade(pv[gr]), [p for p, g in zip(per, gr) if g])
@@ -194,6 +232,9 @@ def main():
         print(f"SUMMARY same={np.mean([to_grade(np.array([v]))[0] == y for v, p, g in zip(pv, per, gr) if g for y in p]):.4f} agree_subset={np.mean([a == p[0] for a, p in both]):.4f} mae={mae:.4f}")
         tp = ((pg > 0.5) & (G > 0)).sum(); 
         print(f"gradable head: accuracy {((pg > 0.5) == (G > 0)).mean():.3f}; of {int((G==0).sum())} ungradable, flagged {int(((pg<=0.5)&(G==0)).sum())}; of {int(G.sum())} gradable, wrongly flagged {int(((pg<=0.5)&(G>0)).sum())}")
+        for kind, v in sv.items():
+            print(f"STRESS {kind}: mean shift {np.abs(v[gr] - pv[gr]).mean():.3f} grades, bias {(v[gr] - pv[gr]).mean():+.3f}, "
+                  f"grade changed on {np.mean(to_grade(v[gr]) != to_grade(pv[gr])):.3f}")
         if args.dump:
             json.dump({i: [float(v), float(g)] for i, v, g in zip(ids, pv, pg)}, open(args.dump, "w"))
     if args.out:
@@ -202,7 +243,7 @@ def main():
         for net in nets:
             v, g = predict(net, X[:40], dev)
             members.append((v, g))
-            export(net, args.out + ".part", {"w": W if INPUT == "canon" else CW, "h": H if INPUT == "canon" else CH, "input": INPUT, "trained_on": n})
+            export(net, args.out + ".part", {"w": W if INPUT == "canon" else CW, "h": H if INPUT == "canon" else CH, "input": INPUT, "norm": NORM, "trained_on": n})
             members[-1] = (members[-1], json.load(open(args.out + ".part")))
         json.dump([m[1] for m in members], open(args.out, "w"))
         import os; os.remove(args.out + ".part")

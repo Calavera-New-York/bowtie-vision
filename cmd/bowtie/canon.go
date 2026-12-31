@@ -22,6 +22,7 @@ func cmdCanon(args []string) error {
 	list := fs.String("list", "", "file of lines: id<TAB>photo path<TAB>certificate ratio")
 	out := fs.String("out", "canon", "output prefix")
 	fs.Parse(args)
+	bowtie.UseNet(nil) // exporting crops needs the outline, not a grade
 	f, err := os.Open(*list)
 	if err != nil {
 		return err

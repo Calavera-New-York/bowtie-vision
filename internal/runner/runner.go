@@ -10,12 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -107,7 +105,7 @@ func (s *Scorer) Score(ctx context.Context, st Stone) (bowtie.Result, error) {
 		}
 	}
 	if s.Tilt && res.Status == "ok" {
-		s.addTilt(ctx, st, &res)
+		s.addTilt(ctx, st, b, &res)
 	}
 	if res.Views == 0 && reason != "" {
 		res.Reason = reason
@@ -268,36 +266,36 @@ func firstNonEmpty(a, b string) string {
 // addTilt measures persistence. The trade's main test of a bow-tie is whether
 // it stays dark as the stone is rocked: one that brightens within a few
 // degrees is harmless, one present in every position is the defect. When the
-// still is a frame of the 360, the frames about 7, 14 and 28 degrees either
-// side are graded as well and summarised in the result's features:
-//
-//	tilt_frames  how many of those frames could be graded
-//	tilt_min     the mildest the bow-tie gets across them (0..3)
-//	tilt_median  the typical value across them
-//	persistence  tilt_min relative to the still's value (0 = clears, 1 = never lets up)
-//
-// The grade itself stays the still's: the graders the model learned from saw
-// only the still.
-func (s *Scorer) addTilt(ctx context.Context, st Stone, res *bowtie.Result) {
-	frames := SpinNeighbours(st.ImageURL)
-	if frames == nil {
+// still is a frame of the 360, the frames about 14 and 28 degrees either side
+// are read together with it and the result gains a Spin verdict (the grade as
+// the stone turns, and how persistent the bow-tie is), mirrored in features as
+// spin_score, spin_persistence and spin_frames. The still's own grade is left
+// as it is.
+func (s *Scorer) addTilt(ctx context.Context, st Stone, still []byte, res *bowtie.Result) {
+	frames := SpinTurned(st.ImageURL)
+	if frames == nil || still == nil {
 		return
 	}
-	ratio := st.Meta().Ratio
-	var vals []float64
-	for _, v := range views(s.Frames(ctx, frames)) {
-		if v.Net && v.Gradable >= 0.5 && (ratio < 1 || math.Abs(v.Aspect/ratio-1) <= 0.35) {
-			vals = append(vals, math.Max(0, math.Min(3, v.Grade)))
+	var turned [][]byte
+	for _, u := range frames {
+		if b, err := s.fetch(ctx, u); err == nil {
+			turned = append(turned, b)
 		}
 	}
-	res.Features["tilt_frames"] = float64(len(vals))
-	if len(vals) < 3 {
+	sp, ok := bowtie.GradeSpin(still, turned)
+	if !ok {
 		return
 	}
-	sort.Float64s(vals)
-	res.Features["tilt_min"] = vals[0]
-	res.Features["tilt_median"] = (vals[(len(vals)-1)/2] + vals[len(vals)/2]) / 2
-	if still := res.Features["grade_value"]; still >= 0.5 {
-		res.Features["persistence"] = math.Min(1, vals[0]/still)
+	res.Spin = &sp
+	res.Features["spin_score"], res.Features["spin_persistence"], res.Features["spin_frames"] = sp.Score, sp.Persistence, float64(sp.Frames)
+}
+
+// SpinTurned: the frames about 14 and 28 degrees either side of a still that
+// is itself a 360 frame, which is what the spin verdict was trained on.
+func SpinTurned(still string) []string {
+	all := SpinNeighbours(still) // -20, -10, -5, 5, 10, 20
+	if len(all) != 6 {
+		return nil
 	}
+	return []string{all[0], all[1], all[4], all[5]}
 }

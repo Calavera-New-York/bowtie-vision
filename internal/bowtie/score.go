@@ -131,6 +131,7 @@ type Result struct {
 	Views      int                `json:"views"` // face-up views that agreed and were used
 	Model      string             `json:"model"`
 	Features   map[string]float64 `json:"features"`
+	Spin       *Spin              `json:"spin,omitempty"` // the stone as it turns, when its 360 frames were read
 }
 
 // FeatureNames is the calibration model's input, in order.
@@ -197,6 +198,23 @@ func AnalyseCrop(b []byte) (View, *vision.Canon, []uint8, error) {
 		v.Grade, v.Gradable = v.Attrs.Grade, v.Attrs.Gradable
 	}
 	return v, c, crop, nil
+}
+
+// HeatOverlay grades a photo and paints where the grade came from over the
+// stone's upright crop (scale times the crop's size).
+func HeatOverlay(b []byte, scale int) (View, *image.RGBA, error) {
+	v, _, crop, err := AnalyseCrop(b)
+	if err != nil {
+		return v, nil, err
+	}
+	if activeNet == nil {
+		return v, nil, fmt.Errorf("heat maps need the network grader")
+	}
+	ht, err := activeNet.HeatCrop(crop)
+	if err != nil {
+		return v, nil, err
+	}
+	return v, ht.Overlay(crop, v.Grade, scale), nil
 }
 
 // Upright locates the stone in a photo and returns its measurement together
@@ -419,14 +437,14 @@ func CombineSpin(views []View, meta Meta) Result {
 // netCuts are the boundaries between grades on the network's 0..3 value. They
 // were chosen on 5,451 held-out stones to agree best with the consensus of the
 // graders while keeping the four grades balanced: plain rounding (0.5, 1.5,
-// 2.5) found only 44% of the stones the graders agreed were severe; these find
-// 67% of them and 75% of the moderate ones.
+// 2.5) finds only 43% of the stones the graders agreed were severe; these find
+// 60% of them and 72% of the moderate ones.
 var netCuts = [3]float64{0.5, 1.4, 2.3}
 
 // combineNet turns the network's per-view outputs into the verdict. The
 // confidence curve is measured, not assumed: on the held-out stones the grade
-// matched the graders' consensus 57% of the time when the value sat on a
-// boundary and 94% when it sat well inside a grade, and was within one grade
+// matched the graders' consensus 55% of the time when the value sat on a
+// boundary and 92% when it sat well inside a grade, and was within one grade
 // 99.9% of the time throughout.
 func combineNet(res Result, use []View, med func(func(View) float64) float64) Result {
 	v := math.Max(0, math.Min(3, med(func(u View) float64 { return u.Grade })))
@@ -440,7 +458,7 @@ func combineNet(res Result, use []View, med func(func(View) float64) float64) Re
 	}
 	res.Score = math.Round(v/3*1000) / 10
 	res.Grade = Grades[gi]
-	res.Confidence = math.Round(math.Min(0.94, 0.53+0.95*d)*1000) / 1000
+	res.Confidence = math.Round(math.Min(0.92, 0.52+0.95*d)*1000) / 1000
 	res.Features["grade_value"], res.Features["gradable"] = v, gradable
 	if use[0].Attrs.HasAttrs {
 		r1 := func(x float64) float64 { return math.Round(x*100) / 100 }
@@ -518,3 +536,56 @@ func NormalizeLabel(s string) (int, bool) {
 	}
 	return 0, false
 }
+
+// Spin is the verdict on a stone as it turns: the same scale as the still's
+// grade, but a bow-tie only counts for as much as it persists across the
+// frames either side of face-up.
+type Spin struct {
+	Score       float64 `json:"score"`       // 0..100
+	Grade       string  `json:"grade"`       // none | slight | moderate | severe
+	Persistence float64 `json:"persistence"` // 0 = never there, 3 = there in every frame at full strength
+	Frames      int     `json:"frames"`      // frames used, the still included
+}
+
+// MinSpinFrames is the fewest frames (the still included) a spin verdict is
+// given from; the graders it was learned from always saw at least this many.
+const MinSpinFrames = 4
+
+// GradeSpin grades a stone from its still and the 360 frames either side of
+// it. A turned frame is used only if the stone is whole in it and its outline
+// still resembles the still's; ok is false when too few frames survive, the
+// network has no per-stone head, or it judges the strip ungradable.
+func GradeSpin(still []byte, turned [][]byte) (Spin, bool) {
+	if activeNet == nil || !activeNet.WantsCrop() || !activeNet.HasStrip() {
+		return Spin{}, false
+	}
+	v0, _, c0, err := AnalyseCrop(still)
+	if err != nil {
+		return Spin{}, false
+	}
+	crops := [][]uint8{c0}
+	for _, b := range turned {
+		v, _, c, err := AnalyseCrop(b)
+		if err != nil || v.Cropped || math.Abs(v.Aspect/v0.Aspect-1) > 0.3 {
+			continue
+		}
+		crops = append(crops, c)
+	}
+	if len(crops) < MinSpinFrames {
+		return Spin{}, false
+	}
+	sv := activeNet.GradeStrip(crops)
+	if sv.Gradable < 0.5 {
+		return Spin{}, false
+	}
+	val := math.Max(0, math.Min(3, sv.Grade))
+	g := 0
+	for g < 3 && val >= spinCuts[g] {
+		g++
+	}
+	return Spin{Score: math.Round(val/3*1000) / 10, Grade: Grades[g], Persistence: math.Round(sv.Persistence*100) / 100, Frames: len(crops)}, true
+}
+
+// spinCuts are the grade boundaries on the spin head's value, chosen the same
+// way as netCuts on 1,787 held-out stones graded from their strips.
+var spinCuts = [3]float64{0.5, 1.4, 2.3}

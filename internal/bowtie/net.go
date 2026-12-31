@@ -43,6 +43,8 @@ type netWeights struct {
 	Conv  []netLayer `json:"conv"`
 	FC1   netDense   `json:"fc1"`
 	FC2   netDense   `json:"fc2"`
+	FC3   netDense   `json:"fc3"`  // per stone, over the frames of its 360; absent in still-only networks
+	Norm  string     `json:"norm"` // "p90": each crop is divided by its own highlight level
 	W     int        `json:"w"`
 	H     int        `json:"h"`
 	Input string     `json:"input"` // "canon" (pose-normalised grid) or "crop" (colour crop); empty = canon
@@ -142,13 +144,111 @@ func (n *Net) Grade(c *vision.Canon) Verdict {
 // GradeCrop is Grade for networks that read the colour crop (CropW x CropH RGB
 // bytes): each channel is scaled to roughly zero mean, as in training.
 func (n *Net) GradeCrop(crop []uint8) Verdict {
+	return n.gradeTensor(n.cropTensor(crop), 3, CropW, CropH)
+}
+
+// cropTensor: interleaved RGB bytes to the network's planar input. Networks
+// trained with exposure normalisation divide the crop by its own highlight
+// level first (the 90th percentile of brightness over the middle of the crop,
+// where the stone is), so a darker or brighter exposure of the same stone
+// gives the same input.
+func (n *Net) cropTensor(crop []uint8) []float32 {
+	scale := float32(255)
+	if n.members[0].Norm == "p90" {
+		var hist [256]int
+		total := 0
+		for y := CropH / 5; y < CropH*4/5; y++ {
+			for x := CropW / 4; x < CropW*3/4; x++ {
+				p := crop[(y*CropW+x)*3:]
+				hist[(int(p[0])+int(p[1])+int(p[2]))/3]++
+				total++
+			}
+		}
+		need, seen := (total*9+9)/10, 0 // ceil(0.9 * total)
+		for v := 0; v < 256; v++ {
+			if seen += hist[v]; seen >= need {
+				scale = float32(max(v, 1))
+				break
+			}
+		}
+	}
 	base := make([]float32, 3*CropW*CropH)
 	for k := 0; k < CropW*CropH; k++ {
 		for c := 0; c < 3; c++ {
-			base[c*CropW*CropH+k] = (float32(crop[k*3+c])/255 - 0.5) / 0.25
+			v := float32(crop[k*3+c]) / scale
+			if scale != 255 && v > 1.5 {
+				v = 1.5
+			}
+			base[c*CropW*CropH+k] = (v - 0.5) / 0.25
 		}
 	}
-	return n.gradeTensor(base, 3, CropW, CropH)
+	return base
+}
+
+// HasStrip reports whether the network can grade a stone from several frames
+// of its 360 together.
+func (n *Net) HasStrip() bool { return len(n.members[0].FC3.B) >= 2 }
+
+// StripVerdict is the network's reading of a stone across frames of its 360.
+type StripVerdict struct {
+	Grade       float64 // severity as the stone turns, 0..3
+	Persistence float64 // 0 = never there, 3 = there in every frame at full strength
+	Gradable    float64
+	Frames      int
+}
+
+// GradeStrip grades one stone from colour crops of several frames of its 360
+// (the still and its neighbours, any order).
+func (n *Net) GradeStrip(crops [][]uint8) StripVerdict {
+	var sum [3]float64
+	x := make([]float32, 3*CropW*CropH)
+	bases := make([][]float32, len(crops))
+	for i, c := range crops {
+		bases[i] = n.cropTensor(c)
+	}
+	for flip := 0; flip < 4; flip++ {
+		for mi := range n.members {
+			m := &n.members[mi]
+			nh := len(m.FC1.B)
+			pooled := make([]float32, 2*nh) // mean, then max, of the hidden layer over frames
+			for i, b := range bases {
+				flipInto(x, b, 3, CropW, CropH, flip)
+				_, hid := m.forwardHidden(x, CropW, CropH)
+				for j, v := range hid {
+					pooled[j] += v / float32(len(bases))
+					if i == 0 || v > pooled[nh+j] {
+						pooled[nh+j] = v
+					}
+				}
+			}
+			for i, v := range dense(pooled, &m.FC3, false) {
+				if i < 3 {
+					sum[i] += float64(v)
+				}
+			}
+		}
+	}
+	k := float64(4 * len(n.members))
+	return StripVerdict{Grade: sum[0] / k, Persistence: clamp03(sum[1] / k), Gradable: sigmoid(sum[2] / k), Frames: len(crops)}
+}
+
+// flipInto writes base mirrored left-right (flip&1) and/or top-bottom (flip&2) into x.
+func flipInto(x, base []float32, chans, w, h, flip int) {
+	for ch := 0; ch < chans; ch++ {
+		for j := 0; j < h; j++ {
+			sj := j
+			if flip&2 != 0 {
+				sj = h - 1 - j
+			}
+			for i := 0; i < w; i++ {
+				si := i
+				if flip&1 != 0 {
+					si = w - 1 - i
+				}
+				x[ch*w*h+j*w+i] = base[ch*w*h+sj*w+si]
+			}
+		}
+	}
 }
 
 // gradeTensor averages the network over the input and its three mirror images.
@@ -156,21 +256,7 @@ func (n *Net) gradeTensor(base []float32, chans, w, h int) Verdict {
 	var sum [5]float64
 	x := make([]float32, len(base))
 	for flip := 0; flip < 4; flip++ {
-		for ch := 0; ch < chans; ch++ {
-			for j := 0; j < h; j++ {
-				sj := j
-				if flip&2 != 0 {
-					sj = h - 1 - j
-				}
-				for i := 0; i < w; i++ {
-					si := i
-					if flip&1 != 0 {
-						si = w - 1 - i
-					}
-					x[ch*w*h+j*w+i] = base[ch*w*h+sj*w+si]
-				}
-			}
-		}
+		flipInto(x, base, chans, w, h, flip)
 		for _, m := range n.members {
 			o := m.forward(x, w, h)
 			for i, v := range o {
@@ -207,6 +293,12 @@ func clamp03(v float64) float64 {
 }
 
 func (m *netWeights) forward(in []float32, w, h int) [5]float32 {
+	out, _ := m.forwardHidden(in, w, h)
+	return out
+}
+
+// forwardHidden also returns the hidden layer the per-stone head pools.
+func (m *netWeights) forwardHidden(in []float32, w, h int) ([5]float32, []float32) {
 	x := in
 	for _, l := range m.Conv {
 		y := conv3x3(x, w, h, &l)
@@ -226,7 +318,7 @@ func (m *netWeights) forward(in []float32, w, h int) [5]float32 {
 	out := dense(hid, &m.FC2, false)
 	var r [5]float32
 	copy(r[:], out)
-	return r
+	return r, hid
 }
 
 // conv3x3: stride 1, zero padding 1, bias, ReLU. Weights are [out][in][3][3].

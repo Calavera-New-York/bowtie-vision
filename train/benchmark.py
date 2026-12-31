@@ -14,6 +14,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--labels", required=True); ap.add_argument("--pred", required=True); ap.add_argument("--stones")
 a = ap.parse_args()
 lab = json.load(open(a.labels)); pred = json.load(open(a.pred))
+pred = {i: (v["still"] if isinstance(v, dict) else v) for i, v in pred.items()}   # train_strip.py dumps still and strip outputs
 rows = {}
 if a.stones:
     for l in open(a.stones):

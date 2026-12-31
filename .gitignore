@@ -8,3 +8,7 @@
 /data/stones.full.jsonl
 /data/all.tsv
 /research_notes/
+/data/spin/
+/data/canon_*.bin
+/data/canon_*.rgb
+__pycache__/
