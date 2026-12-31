@@ -178,3 +178,7 @@ right. Go and PyTorch outputs match to five decimal places.
 - `data/` — rubrics, anchors, labels, stone list. The photos and crops are not
   in the repository.
 - `reports/`, `research_notes/` — the bow-tie research and its sources
+
+## Licence
+
+MIT, see `LICENSE`.
