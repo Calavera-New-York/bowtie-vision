@@ -1,4 +1,4 @@
-# bowtie
+# Bowtie Vision
 
 Grades bow-tie severity on elongated diamonds (oval, pear, marquise, radiant,
 cushion) from the photos already in the catalogue database. One Go binary, the grader compiled
