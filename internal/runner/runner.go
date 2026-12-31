@@ -10,11 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +38,10 @@ type Stone struct {
 	TablePct float64
 	Label    string // the supplier's own bow-tie remark, when the feed has one
 	SpinURI  string // the feed's 360 viewer link (extra.videosImageUri), when there is one
+
+	// Set when the stone is already scored and only tilt is missing.
+	scoredAt *time.Time // when that score was written
+	still    float64    // its grade_value
 }
 
 func (s Stone) Meta() bowtie.Meta {
@@ -107,7 +113,7 @@ func (s *Scorer) Score(ctx context.Context, st Stone) (bowtie.Result, error) {
 		}
 	}
 	if s.Tilt && res.Status == "ok" {
-		s.addTilt(ctx, st, &res)
+		maps.Copy(res.Features, s.tilt(ctx, st, res.Features["grade_value"]))
 	}
 	if res.Views == 0 && reason != "" {
 		res.Reason = reason
@@ -116,6 +122,10 @@ func (s *Scorer) Score(ctx context.Context, st Stone) (bowtie.Result, error) {
 }
 
 var spinFrame = regexp.MustCompile(`^(.*/)(\d{1,3})(\.jpe?g)$`)
+
+// spinFrameURL is spinFrame and SpinNeighbours' range check as a pattern over a
+// whole URL, so the database can pick out the stills that have neighbours.
+const spinFrameURL = `^[^?#]*/([01]?[0-9]?[0-9]|2[0-4][0-9]|25[0-5])\.jpe?g([?#]|$)`
 
 // spinFrames is the length of the supplier's 360 spin (frames 0..255).
 const spinFrames = 256
@@ -199,6 +209,8 @@ type FrameView struct {
 	URL  string
 	View bowtie.View
 	Err  string
+
+	transient bool // the fetch is worth retrying
 }
 
 // Frames fetches and measures the given 360 frames.
@@ -208,6 +220,7 @@ func (s *Scorer) Frames(ctx context.Context, urls []string) []FrameView {
 		fv := FrameView{URL: u}
 		if b, err := s.fetch(ctx, u); err != nil {
 			fv.Err = err.Error() // a missing frame costs a view, not the stone
+			fv.transient = errors.Is(err, ErrTransient)
 		} else if v, err := bowtie.AnalyseView(b); err != nil {
 			fv.Err = err.Error()
 		} else {
@@ -265,11 +278,11 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// addTilt measures persistence. The trade's main test of a bow-tie is whether
+// tilt measures persistence. The trade's main test of a bow-tie is whether
 // it stays dark as the stone is rocked: one that brightens within a few
 // degrees is harmless, one present in every position is the defect. When the
 // still is a frame of the 360, the frames about 7, 14 and 28 degrees either
-// side are graded as well and summarised in the result's features:
+// side are graded as well and summarised as features:
 //
 //	tilt_frames  how many of those frames could be graded
 //	tilt_min     the mildest the bow-tie gets across them (0..3)
@@ -278,26 +291,35 @@ func firstNonEmpty(a, b string) string {
 //
 // The grade itself stays the still's: the graders the model learned from saw
 // only the still.
-func (s *Scorer) addTilt(ctx context.Context, st Stone, res *bowtie.Result) {
-	frames := SpinNeighbours(st.ImageURL)
-	if frames == nil {
-		return
+//
+// still is the still's grade_value. It returns nil, so that a later run tries
+// again, when too few frames could be graded and some failed only for now; and
+// nil when the still is not a spin frame.
+func (s *Scorer) tilt(ctx context.Context, st Stone, still float64) map[string]float64 {
+	urls := SpinNeighbours(st.ImageURL)
+	if urls == nil {
+		return nil
 	}
+	frames := s.Frames(ctx, urls)
 	ratio := st.Meta().Ratio
 	var vals []float64
-	for _, v := range views(s.Frames(ctx, frames)) {
+	for _, v := range views(frames) {
 		if v.Net && v.Gradable >= 0.5 && (ratio < 1 || math.Abs(v.Aspect/ratio-1) <= 0.35) {
 			vals = append(vals, math.Max(0, math.Min(3, v.Grade)))
 		}
 	}
-	res.Features["tilt_frames"] = float64(len(vals))
+	ft := map[string]float64{"tilt_frames": float64(len(vals))}
 	if len(vals) < 3 {
-		return
+		if slices.ContainsFunc(frames, func(f FrameView) bool { return f.transient }) {
+			return nil
+		}
+		return ft
 	}
 	sort.Float64s(vals)
-	res.Features["tilt_min"] = vals[0]
-	res.Features["tilt_median"] = (vals[(len(vals)-1)/2] + vals[len(vals)/2]) / 2
-	if still := res.Features["grade_value"]; still >= 0.5 {
-		res.Features["persistence"] = math.Min(1, vals[0]/still)
+	ft["tilt_min"] = vals[0]
+	ft["tilt_median"] = (vals[(len(vals)-1)/2] + vals[len(vals)/2]) / 2
+	if still >= 0.5 {
+		ft["persistence"] = math.Min(1, vals[0]/still)
 	}
+	return ft
 }

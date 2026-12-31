@@ -58,20 +58,26 @@ type Scored struct {
 }
 
 // selectSQL: stones that can have a bow-tie, have a photo, and have no score
-// from this model on this photo. ORDER BY names the table column so the
-// keyset walks the primary key (ordering by the output column instead forces a full sort).
+// from this model on this photo. With tilt on ($10), also stones whose score
+// stands but lacks a tilt measurement that could be made: graded ok from a still
+// that is a spin frame. tilt_frames, even 0, marks one as made. ORDER BY names
+// the table column so the keyset walks the primary key (ordering by the output
+// column instead forces a full sort).
 const selectSQL = `
 SELECT d.id::text, d.shape, d.image_url,
        COALESCE(d.ratio, d.length_mm / NULLIF(d.width_mm, 0), 0)::float8,
        COALESCE(d.depth_pct, 0)::float8, COALESCE(d.table_pct, 0)::float8,
-       COALESCE(d.bowtie, ''), COALESCE(d.extra->>'videosImageUri', '')
+       COALESCE(d.bowtie, ''), COALESCE(d.extra->>'videosImageUri', ''),
+       CASE WHEN NOT $4 THEN b.scored_at END, COALESCE((b.features->>'grade_value')::float8, 0)
 FROM diamonds d
+LEFT JOIN bowtie_scores b ON b.diamond_id = d.id AND b.model = $5 AND b.image_url = d.image_url
 WHERE d.id > $1::uuid
   AND d.deleted_at IS NULL AND d.status = 'active' AND d.image_url IS NOT NULL
   AND d.shape ~* $2
   AND GREATEST(d.length_mm, d.width_mm) >= $3 * LEAST(d.length_mm, d.width_mm)
-  AND ($4 OR NOT EXISTS (SELECT 1 FROM bowtie_scores b
-        WHERE b.diamond_id = d.id AND b.model = $5 AND b.image_url = d.image_url))
+  AND ($4 OR b.diamond_id IS NULL OR ($10
+        AND b.status = 'ok' AND b.reason IS DISTINCT FROM 'from_360'
+        AND NOT b.features ? 'tilt_frames' AND d.image_url ~ $11))
   AND (NOT $6 OR NULLIF(d.bowtie, '') IS NOT NULL)
   AND (NOT $8 OR d.video_url IS NOT NULL OR d.extra ? 'videosImageUri')
   AND NOT (d.feed = ANY($9::text[]))
@@ -86,8 +92,16 @@ ON CONFLICT (diamond_id) DO UPDATE SET
   reason = EXCLUDED.reason, views = EXCLUDED.views, features = EXCLUDED.features,
   scored_at = EXCLUDED.scored_at`
 
+// tiltSQL adds a tilt measurement to a score, leaving the score itself alone.
+// It does nothing if the row was rescored or measured since it was selected.
+const tiltSQL = `
+UPDATE bowtie_scores SET features = features || $5::jsonb
+WHERE diamond_id = $1::uuid AND image_url = $2 AND model = $3 AND scored_at = $4
+  AND NOT features ? 'tilt_frames'`
+
 // Run scores every pending stone. sink, when set, sees each result (used by
-// export); results are also written to bowtie_scores unless DryRun.
+// export); results are also written to bowtie_scores unless DryRun. A tilt
+// backfill counts as OK in Stats but is not a result and does not reach sink.
 func Run(ctx context.Context, pool *pgxpool.Pool, sc *Scorer, o Opts, sink func(Scored)) (Stats, error) {
 	o.defaults()
 	model := bowtie.ModelName(sc.Model)
@@ -102,13 +116,13 @@ func Run(ctx context.Context, pool *pgxpool.Pool, sc *Scorer, o Opts, sink func(
 				limit = left
 			}
 		}
-		rows, err := pool.Query(ctx, selectSQL, last, "^("+o.Shapes+")", o.MinRatio, o.Rescore, model, o.Labelled, limit, o.WithVideo, o.ExcludeFeeds)
+		rows, err := pool.Query(ctx, selectSQL, last, "^("+o.Shapes+")", o.MinRatio, o.Rescore, model, o.Labelled, limit, o.WithVideo, o.ExcludeFeeds, sc.Tilt, spinFrameURL)
 		if err != nil {
 			return st, fmt.Errorf("select batch: %w", err)
 		}
 		batch, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Stone, error) {
 			var s Stone
-			err := r.Scan(&s.ID, &s.Shape, &s.ImageURL, &s.Ratio, &s.DepthPct, &s.TablePct, &s.Label, &s.SpinURI)
+			err := r.Scan(&s.ID, &s.Shape, &s.ImageURL, &s.Ratio, &s.DepthPct, &s.TablePct, &s.Label, &s.SpinURI, &s.scoredAt, &s.still)
 			return s, err
 		})
 		if err != nil {
@@ -121,11 +135,20 @@ func Run(ctx context.Context, pool *pgxpool.Pool, sc *Scorer, o Opts, sink func(
 		last = batch[len(batch)-1].ID
 
 		out := make([]*Scored, len(batch))
+		tilts := make([]map[string]float64, len(batch)) // for stones that only lack tilt
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(o.Concurrency)
 		var mu sync.Mutex
 		for i, s := range batch {
 			g.Go(func() error {
+				if s.scoredAt != nil {
+					if tilts[i] = sc.tilt(gctx, s, s.still); tilts[i] == nil {
+						mu.Lock()
+						st.Transient++
+						mu.Unlock()
+					}
+					return gctx.Err()
+				}
 				res, err := sc.Score(gctx, s)
 				if errors.Is(err, ErrTransient) {
 					mu.Lock()
@@ -144,7 +167,12 @@ func Run(ctx context.Context, pool *pgxpool.Pool, sc *Scorer, o Opts, sink func(
 			return st, err
 		}
 		pb := &pgx.Batch{}
-		for _, r := range out {
+		for i, r := range out { // in id order, so overlapping runs cannot deadlock
+			if ft := tilts[i]; ft != nil {
+				st.OK++
+				j, _ := json.Marshal(ft)
+				pb.Queue(tiltSQL, batch[i].ID, batch[i].ImageURL, model, batch[i].scoredAt, j)
+			}
 			if r == nil {
 				continue
 			}
