@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"bowtie/internal/bowtie"
+	"github.com/Calavera-New-York/bowtie-vision/internal/bowtie"
 )
 
 // canon dumps each stone's pose-normalised view for training outside Go:

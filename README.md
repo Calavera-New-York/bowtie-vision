@@ -121,6 +121,7 @@ downloads in practice. 300,000 stones a month is roughly 10 CPU-hours.
 ## Use
 
 ```sh
+go install github.com/Calavera-New-York/bowtie-vision/cmd/bowtie@latest   # or, from a clone:
 go build -o bin/bowtie ./cmd/bowtie
 
 bowtie score -ratio 1.45 photo.jpg ...         # local photos, JSON per line

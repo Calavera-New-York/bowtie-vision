@@ -7,7 +7,7 @@ import (
 	"math/rand"
 	"testing"
 
-	"bowtie/internal/vision"
+	"github.com/Calavera-New-York/bowtie-vision/internal/vision"
 )
 
 // render draws a faceted elongated stone with a bow-tie of the given strength

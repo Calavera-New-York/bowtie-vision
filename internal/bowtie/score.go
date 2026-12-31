@@ -6,7 +6,7 @@ import (
 	"math"
 	"sort"
 
-	"bowtie/internal/vision"
+	"github.com/Calavera-New-York/bowtie-vision/internal/vision"
 )
 
 // Version names the measurement code. Bump it when measure.go or vision.go

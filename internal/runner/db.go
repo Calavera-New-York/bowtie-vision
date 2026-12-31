@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 
-	"bowtie/internal/bowtie"
+	"github.com/Calavera-New-York/bowtie-vision/internal/bowtie"
 )
 
 // Shapes that can show a bow-tie: elongated brilliants. Step cuts (emerald,

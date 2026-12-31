@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 
-	"bowtie/internal/bowtie"
-	"bowtie/internal/runner"
+	"github.com/Calavera-New-York/bowtie-vision/internal/bowtie"
+	"github.com/Calavera-New-York/bowtie-vision/internal/runner"
 )
 
 func cmdSpin(args []string) error {

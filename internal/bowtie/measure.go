@@ -12,7 +12,7 @@ import (
 	"math"
 	"sort"
 
-	"bowtie/internal/vision"
+	"github.com/Calavera-New-York/bowtie-vision/internal/vision"
 )
 
 const (

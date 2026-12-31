@@ -6,8 +6,8 @@ import (
 	"image/png"
 	"os"
 
-	"bowtie/internal/bowtie"
-	"bowtie/internal/vision"
+	"github.com/Calavera-New-York/bowtie-vision/internal/bowtie"
+	"github.com/Calavera-New-York/bowtie-vision/internal/vision"
 )
 
 // A contact sheet: each tile is the photo as supplied beside the

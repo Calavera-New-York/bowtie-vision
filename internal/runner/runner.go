@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"bowtie/internal/bowtie"
-	"bowtie/internal/vision"
+	"github.com/Calavera-New-York/bowtie-vision/internal/bowtie"
+	"github.com/Calavera-New-York/bowtie-vision/internal/vision"
 )
 
 const maxImageBytes = 20 << 20

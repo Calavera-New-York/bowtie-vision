@@ -1,4 +1,4 @@
-module bowtie
+module github.com/Calavera-New-York/bowtie-vision
 
 go 1.26.0
 

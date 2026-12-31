@@ -15,8 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"bowtie/internal/bowtie"
-	"bowtie/internal/runner"
+	"github.com/Calavera-New-York/bowtie-vision/internal/bowtie"
+	"github.com/Calavera-New-York/bowtie-vision/internal/runner"
 )
 
 var csvHead = []string{"id", "shape", "label_raw", "label", "status", "confidence", "score", "grade"}

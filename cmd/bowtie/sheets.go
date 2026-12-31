@@ -16,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 
-	"bowtie/internal/bowtie"
+	"github.com/Calavera-New-York/bowtie-vision/internal/bowtie"
 )
 
 // Grading sheets: numbered, upright, true-proportion crops of each stone at

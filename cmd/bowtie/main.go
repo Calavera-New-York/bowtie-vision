@@ -8,7 +8,7 @@ import (
 	"os"
 	"sort"
 
-	"bowtie/internal/bowtie"
+	"github.com/Calavera-New-York/bowtie-vision/internal/bowtie"
 )
 
 func main() {

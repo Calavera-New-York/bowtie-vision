@@ -9,7 +9,7 @@ import (
 	"os"
 	"sort"
 
-	"bowtie/internal/vision"
+	"github.com/Calavera-New-York/bowtie-vision/internal/vision"
 )
 
 // The grader: a small convolutional network over the pose-normalised stone,
