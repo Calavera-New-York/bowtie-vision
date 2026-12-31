@@ -1,6 +1,11 @@
 package runner
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
 
 func TestSpinBase(t *testing.T) {
 	// base64("https://x.com/v?d=1"), and a token whose base64 contains a slash.
@@ -30,5 +35,44 @@ func TestSpinNeighbours(t *testing.T) {
 	}
 	if SpinNeighbours("https://h/photo-uuid.jpg") != nil {
 		t.Fatal("an ordinary still has no neighbours")
+	}
+}
+
+// Too few frames is a measurement when they are missing for good, and no
+// measurement when some only failed for now. Enough frames is a measurement
+// either way.
+func TestTiltRecordsOnlyFinishedMeasurements(t *testing.T) {
+	stone := stonePNG(t)
+	cases := []struct {
+		name   string
+		fail   int // how many of the six neighbours fail
+		status int
+		want   float64 // tilt_frames; -1 for nothing recorded
+	}{
+		{"all there", 0, 0, 6},
+		{"all missing", 6, 404, 0},
+		{"two left, rest missing", 4, 404, 2},
+		{"all busy", 6, 429, -1},
+		{"two left, rest down", 4, 503, -1},
+		{"four left", 2, 503, 4},
+	}
+	for _, c := range cases {
+		n := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if n++; n <= c.fail {
+				w.WriteHeader(c.status)
+				return
+			}
+			w.Write(stone)
+		}))
+		ft := NewScorer(nil, SpinNever).tilt(context.Background(), Stone{ImageURL: srv.URL + "/100.jpg", Ratio: 1.5}, 2)
+		srv.Close()
+		got := -1.0
+		if ft != nil {
+			got = ft["tilt_frames"]
+		}
+		if got != c.want {
+			t.Errorf("%s: tilt_frames %v, want %v", c.name, got, c.want)
+		}
 	}
 }

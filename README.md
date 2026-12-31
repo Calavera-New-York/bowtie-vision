@@ -137,6 +137,32 @@ bowtie run                                     # every pending elongated diamond
 the current photo, so it can follow every feed sync. Results go to
 `bowtie_scores` (see `schema.sql`), never to `diamonds`.
 
+With `-tilt`, a stone already scored that way is picked up again if it lacks
+only the tilt measurement: it is `ok` from its still (not `from_360`), the still
+is a spin frame, and `features` has no `tilt_frames`.
+
+- The first such run works through every eligible stone already scored, at six
+  downloads each. The other filters apply, and `-max` limits the run (backfills
+  count towards it). Stones are taken in id order, so one whose downloads keep
+  failing is retried, and uses part of `-max`, on every run.
+- Only the tilt features are added to the row. The score and `scored_at` stay as
+  they were, so anything that syncs on `scored_at` will not see the addition.
+- `tilt_frames` below 3 means there were too few usable frames, and is not
+  retried. If some downloads failed temporarily (network error, HTTP 429 or 5xx)
+  and fewer than 3 frames were usable, nothing is recorded and a later `-tilt`
+  run tries again.
+- A new photo or model rescores the stone and drops the old measurement; it is
+  measured again in the same run with `-tilt`, or by a later one.
+
+Earlier versions recorded `tilt_frames` below 3 even when the downloads had
+failed only temporarily. Those rows cannot be told apart from stones with no
+usable frames; to measure all of them again on the next `-tilt` run:
+
+```sql
+UPDATE bowtie_scores SET features = features - 'tilt_frames'
+WHERE (features->>'tilt_frames')::int < 3;
+```
+
 Environment:
 
 - `DATABASE_URL` — the catalogue database (`run`, `export`).
@@ -166,6 +192,16 @@ go build -o bin/bowtie ./cmd/bowtie            # the new grader is compiled in
 `go test ./...` checks that the grader is deterministic and gives the same
 answer for a photo turned upside down, and that the 360 frame handling is
 right. Go and PyTorch outputs match to five decimal places.
+
+The tests of what a run selects and writes are skipped unless
+`BOWTIE_TEST_DATABASE_URL` names a disposable PostgreSQL, for example:
+
+```sh
+docker run -d --rm --name bowtie-test-pg -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:17
+until docker exec bowtie-test-pg pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done
+BOWTIE_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres go test ./...
+docker stop bowtie-test-pg
+```
 
 ## Layout
 
