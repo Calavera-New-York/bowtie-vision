@@ -8,3 +8,4 @@
 /data/stones.full.jsonl
 /data/all.tsv
 /research_notes/
+__pycache__/
